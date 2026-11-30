@@ -94,9 +94,17 @@ without them):
 - **NVIDIA Streamline / DLSS:** Set `WHIPLASH_STREAMLINE_DIR` (or place `sl.interposer.dll` in the default per-user `nvidia-sdk\Streamline\bin\x64\` directory printed by `whiplash-nvidia play`).
 - **AMD FidelityFX FSR 3 Frame Generation:** Set `WHIPLASH_FIDELITYFX_DIR` (or place the DLLs in the default per-user `amd-fidelityfx\` directory printed by `whiplash-nvidia play`).
 
-Executable binary patching for non-stock output sizes or Series X upscaler
-injection is omitted in this build. Use `--console series-s` / `--series-s` for
-1080p output and native FidelityFX interposition.
+**Output size and render scale** are patched into the title's image at load
+(each place compared byte for byte first, and left alone if the title's bytes
+there differ). `whiplash-nvidia play --res 4k|1440|1080to1440|1080`, or
+`VICTORY_OUTPUT=<w>x<h>` with `VICTORY_RENDER_SCALE=<0.5 to 1.0>` in the
+environment (what the Whiplash launcher's Resolution modes send), asks for it;
+the F1 menu's `Resolution` row shows the choice and changes it for the next
+start. `4k` is the title's own 3840x2160 with nothing patched, `1440` a
+2560x1440 output at the title's own 2/3 render scale, `1080to1440` that with a
+1920x1080 scene, `1080` a 1920x1080 output. Series X upscaler injection stays
+omitted: use `--console series-s` / `--series-s` for native FidelityFX
+interposition (Series S keeps its own 1920x1080 output).
 
 ---
 

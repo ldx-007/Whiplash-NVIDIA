@@ -196,21 +196,11 @@ pub fn run(
     let title_dir = exe.parent().unwrap_or(Path::new("."));
     ensure_outside_title(&cfg.cache_dir, title_dir, "cache_dir")?;
     ensure_outside_title(&cfg.data_dir, title_dir, "data_dir")?;
-    // Executable output-size and Series X upscaler-path binary patching are omitted in this build.
-    let had_output_patch_env = ["VICTORY_NATIVE_1440P", "VICTORY_RENDER_1080P", "VICTORY_OUTPUT_1080P"]
-        .iter()
-        .any(|var| std::env::var(var).as_deref() == Ok("1"));
-    if had_output_patch_env {
-        println!(
-            "display        executable output-size patching is omitted in this build; running the unpatched output"
-        );
-        // SAFETY: no title or GPU worker threads are running yet; unset so GPU/menu stay accurate.
-        unsafe {
-            std::env::remove_var("VICTORY_NATIVE_1440P");
-            std::env::remove_var("VICTORY_RENDER_1080P");
-            std::env::remove_var("VICTORY_OUTPUT_1080P");
-        }
-    }
+    // What the start asks the title to output (`VICTORY_OUTPUT`, `VICTORY_RENDER_SCALE`)
+    // is patched into the image at load, below. The switches the GPU layer reads the
+    // output from are derived from it here, before the title is mapped and before any
+    // thread that reads them starts.
+    victory_loader::resolution::sync_output_switches();
     if upscaler.is_some() && !matches!(console, Console::SeriesS) {
         println!(
             "upscaling      Series X executable upscaler patching is omitted in this build; use --console series-s for native FidelityFX interposition"
@@ -337,6 +327,10 @@ pub fn run(
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped, and nothing of it has run yet.
         unsafe { victory_loader::write_sites::apply_asked(&image_name, image.base(), size) };
+        // The output size and render scale asked for, where the title's bytes there are
+        // the ones these were read from (`--set VICTORY_OUTPUT=2560x1440`, or the launcher).
+        // SAFETY: as above.
+        unsafe { victory_loader::resolution::patch_asked(image.base(), size) };
     }
     if !execute {
         println!("not executing (pass --execute to start the title)");

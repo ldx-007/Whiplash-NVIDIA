@@ -156,11 +156,19 @@ const KEPT: &[&str] = &[
 
 const FG_TYPES: [&str; 3] = ["auto", "dlss", "fsr"];
 
-const RESOLUTIONS: [&str; 1] = ["4k"];
-/// Resolutions an older menu file may hold that this launcher does not offer
-/// (executable output-size patching is omitted in this build): such a saved
-/// choice gives way to the option's (`4k`).
-const RETIRED_RESOLUTIONS: [&str; 3] = ["1080", "1440", "1080to1440"];
+/// The outputs `--res` offers, the first what a start without it runs: the
+/// title's own 3840x2160, with nothing patched in. The others are patched
+/// into the title at load (`victory_loader::resolution`): 2560x1440 at the
+/// title's own 2/3 render scale; that, at 0.75, for a 1920x1080 scene; and
+/// 1920x1080. The F1 menu's `Resolution` row offers three of its own and
+/// holds the 1080p output back: asked for (the launcher's Resolution modes,
+/// or `--res 1080`), its row says `1080`.
+const RESOLUTIONS: [&str; 4] = ["4k", "1440", "1080to1440", "1080"];
+/// Set with the output in the environment, and read back at the next start: a
+/// restart from the F1 menu inherits this start's environment, so an output in
+/// it is the last start's rather than the launcher's choice — with the mark
+/// on, the menu file's `VICTORY_MENU_RES` line decides instead.
+const FROM_LAUNCHER: &str = "VICTORY_OUTPUT_FROM_LAUNCHER";
 const DLSS_MODES: [&str; 5] = ["off", "dlaa", "quality", "balanced", "performance"];
 /// The Series S scene heights the F1 menu offers and the DLSS mode of each: the picture
 /// is 1920x1080, the scene that mode's share of it (720: the game's own size, and what
@@ -176,8 +184,12 @@ pub(crate) struct Play {
     /// The Series S profile (1280x720 inside: faster, softer).
     #[arg(long)]
     series_s: bool,
-    /// 4k: the stock 3840x2160 Series X output (executable output-size
-    /// patching is omitted in this build; use `--series-s` for 1080p output).
+    /// The output: 4k (the title's own 3840x2160), 1440 (2560x1440),
+    /// 1080to1440 (a 1920x1080 scene upscaled to 2560x1440), or 1080
+    /// (1920x1080). `VICTORY_OUTPUT=<w>x<h>` with `VICTORY_RENDER_SCALE=<0.5
+    /// to 1.0>` in the environment asks for the same over it (what the
+    /// launcher sends), the F1 menu's saved choice over both, and `--set`
+    /// over everything.
     #[arg(long, default_value = "4k", value_parser = RESOLUTIONS)]
     res: String,
     /// DLSS in place of the title's upscaling (needs NVIDIA's files).
@@ -375,13 +387,37 @@ fn parse_menu(text: &str) -> Vec<(String, String)> {
 /// options, what the menu saved over them (`menu`), `--set` over both.
 /// `streamline`: the folder with NVIDIA's files, if there is one.
 fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (BTreeMap<String, String>, bool) {
+    settings_asked(o, menu, streamline, (None, None))
+}
+
+/// [`settings`], with the output size and render scale the environment asks
+/// for over the options: what the launcher sent, or `asked` of
+/// `(None, None)` when nothing asks (a start with no choice made, or a
+/// restart from the F1 menu, which inherits the last start's environment and
+/// goes by the menu file instead).
+fn settings_asked(
+    o: &Play,
+    menu: &[(String, String)],
+    streamline: Option<&Path>,
+    asked: (Option<(u32, u32)>, Option<f32>),
+) -> (BTreeMap<String, String>, bool) {
     let saved = |k: &str| menu.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
     let series_s = saved("VICTORY_MENU_CONSOLE").map_or(o.series_s, |c| c == "series-s");
     let saved_res = saved("VICTORY_MENU_RES");
-    if let Some(r) = saved_res.filter(|r| RETIRED_RESOLUTIONS.contains(r)) {
-        println!("resolution     the saved {r} is not offered in this build: {} instead", o.res);
-    }
     let res = saved_res.filter(|r| RESOLUTIONS.contains(r)).unwrap_or(&o.res);
+    // The output the row names, and over it what the environment asks for: an
+    // output asked for there is scaled by what is asked for with it (the
+    // title's own 2/3 without), a scale alone changes the row's scene. Series S
+    // has an output of its own, 1920x1080, and its row is the render
+    // resolution instead (`host::menu::hidden`), so nothing is patched for it.
+    let (asked_output, asked_scale) = if series_s { (None, None) } else { asked };
+    let (mut output, mut scale) = victory_loader::resolution::row_sizes(res);
+    if let Some(size) = asked_output {
+        output = Some(size);
+        scale = asked_scale;
+    } else if asked_scale.is_some() {
+        scale = asked_scale;
+    }
     let mut dlss = saved("VICTORY_MENU_DLSS").filter(|d| DLSS_MODES.contains(d)).unwrap_or(&o.dlss);
     // Series S picture: the scene's size, which with DLSS on is its mode (the menu keeps the
     // two matched); not saved yet, it is the DLSS mode's.
@@ -462,6 +498,16 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     set("VICTORY_FRAME_INTERVAL_US", &(1_000_000.0 / f64::from(fps)).round().to_string());
+    // The output and render scale to patch in, and the mark that this start's
+    // environment carries them (`FROM_LAUNCHER`). A line the menu file holds, or
+    // `--set`, has their value over these below, and the row says what is left.
+    if let Some((w, h)) = output {
+        set("VICTORY_OUTPUT", &format!("{w}x{h}"));
+    }
+    if let Some(scale) = scale {
+        set("VICTORY_RENDER_SCALE", &format!("{scale}"));
+    }
+    set(FROM_LAUNCHER, "1");
     for (k, v) in menu.iter().filter(|(k, _)| !k.starts_with("VICTORY_MENU_")) {
         if v.is_empty() {
             s.remove(k);
@@ -472,10 +518,17 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     for (k, v) in o.more.iter().filter_map(|m| m.split_once('=')) {
         s.insert(k.trim().to_owned(), v.trim().to_owned());
     }
+    // What the row shows: the output and scale this start ends up with, once the
+    // menu file's line and `--set` have had their say too (here, before the
+    // closure below takes `s`).
+    let shown_res = victory_loader::resolution::row_name(
+        s.get("VICTORY_OUTPUT").and_then(|v| victory_loader::resolution::parse_output(v)),
+        s.get("VICTORY_RENDER_SCALE").and_then(|v| victory_loader::resolution::parse_render_scale(v)),
+    );
     // For the menu: what it shows as the current choices.
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     set("VICTORY_MENU_CONSOLE", if series_s { "series-s" } else { "series-x" });
-    set("VICTORY_MENU_RES", res);
+    set("VICTORY_MENU_RES", &shown_res);
     set("VICTORY_MENU_S_RES", if dlss_on { s_res } else { "720" });
     set("VICTORY_MENU_DLSS", if dlss_on { dlss } else { "off" });
     set("VICTORY_MENU_FRAMEGEN", &framegen_x.unwrap_or(0).to_string());
@@ -737,7 +790,17 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         offer_dlss(picked.is_some_and(|d| DLSS_MODES.contains(&d)));
     }
     let streamline = streamline_dir(&here);
-    let (mut s, series_s) = settings(o, &menu, streamline.as_deref());
+    // What the launcher asks the title to output, in the environment: not on a
+    // restart from the F1 menu, which inherits the last start's (`FROM_LAUNCHER`).
+    let asked = if std::env::var(FROM_LAUNCHER).as_deref() == Ok("1") {
+        (None, None)
+    } else {
+        (
+            std::env::var("VICTORY_OUTPUT").ok().and_then(|v| victory_loader::resolution::parse_output(&v)),
+            std::env::var("VICTORY_RENDER_SCALE").ok().and_then(|v| victory_loader::resolution::parse_render_scale(&v)),
+        )
+    };
+    let (mut s, series_s) = settings_asked(o, &menu, streamline.as_deref(), asked);
     for line in framegen_said(&s, streamline.as_deref()) {
         println!("{line}");
     }
@@ -1182,23 +1245,67 @@ mod tests {
         assert_eq!((get("VICTORY_AMBIENT"), get("VICTORY_NEW")), (Some("0"), Some("2")));
     }
 
-    /// Stock 4k output sets no binary-patch resolution switches, and retired saved
-    /// resolutions (1080, 1440, 1080to1440) fall back cleanly to 4k.
+    /// What each `--res` row asks the title to output, what the row says after it, and
+    /// who wins over whom: the environment the launcher sends over the option, the menu
+    /// file's line and `--set` over that. The switches the GPU layer reads the output
+    /// from are the runner's (`run.rs`) to derive, never the start's.
     #[test]
-    fn each_resolution_sets_its_switch() {
+    fn each_resolution_sets_its_output() {
         const SWITCHES: [&str; 3] = ["VICTORY_OUTPUT_1080P", "VICTORY_NATIVE_1440P", "VICTORY_RENDER_1080P"];
-        let on = |s: &BTreeMap<String, String>| SWITCHES.iter().filter(|k| s.get(**k).is_some_and(|v| v == "1")).copied().collect::<Vec<_>>();
-        assert_eq!(RESOLUTIONS, ["4k"]);
-        let (s, _) = settings(&options(), &[], Some(Path::new("x")));
-        assert!(on(&s).is_empty());
-        assert_eq!(s.get("VICTORY_MENU_RES").map(String::as_str), Some("4k"));
-        for retired in RETIRED_RESOLUTIONS {
-            assert!(!RESOLUTIONS.contains(&retired));
-            let saved = parse_menu(&format!("VICTORY_MENU_RES={retired}\n"));
-            let (s, _) = settings(&options(), &saved, Some(Path::new("x")));
-            assert!(on(&s).is_empty(), "retired {retired}");
-            assert_eq!(s.get("VICTORY_MENU_RES").map(String::as_str), Some("4k"), "retired {retired}");
+        fn get<'a>(s: &'a BTreeMap<String, String>, k: &str) -> Option<&'a str> {
+            s.get(k).map(String::as_str)
         }
+        assert_eq!(RESOLUTIONS, ["4k", "1440", "1080to1440", "1080"]);
+        // Every row names itself, and leaves the GPU layer's switches alone.
+        for row in RESOLUTIONS {
+            let mut o = options();
+            o.res = row.to_owned();
+            let (s, _) = settings(&o, &[], Some(Path::new("x")));
+            assert_eq!(get(&s, "VICTORY_MENU_RES"), Some(row), "{row}");
+            assert!(SWITCHES.iter().all(|k| get(&s, *k).is_none()), "{row}: the runner derives {SWITCHES:?}");
+            assert_eq!(get(&s, FROM_LAUNCHER), Some("1"), "{row}");
+        }
+        // The sizes of each: 4k nothing patched, 1440p the title's own 2/3 scene,
+        // 1080to1440 a 1920x1080 scene, 1080 a 1920x1080 output.
+        for (row, output, scale) in [("4k", None, None), ("1440", Some("2560x1440"), None), ("1080to1440", Some("2560x1440"), Some("0.75")), ("1080", Some("1920x1080"), None)] {
+            let mut o = options();
+            o.res = row.to_owned();
+            let (s, _) = settings(&o, &[], Some(Path::new("x")));
+            assert_eq!((get(&s, "VICTORY_OUTPUT"), get(&s, "VICTORY_RENDER_SCALE")), (output, scale), "{row}");
+        }
+        // What the launcher sends goes over `--res`, and the row follows it; a size
+        // the row does not offer says itself.
+        let (s, _) = settings_asked(&options(), &[], Some(Path::new("x")), (Some((1920, 1080)), Some(1.0)));
+        assert_eq!(
+            (get(&s, "VICTORY_OUTPUT"), get(&s, "VICTORY_RENDER_SCALE"), get(&s, "VICTORY_MENU_RES")),
+            (Some("1920x1080"), Some("1"), Some("1080"))
+        );
+        let (s, _) = settings_asked(&options(), &[], Some(Path::new("x")), (Some((1280, 720)), None));
+        assert_eq!((get(&s, "VICTORY_OUTPUT"), get(&s, "VICTORY_MENU_RES")), (Some("1280x720"), Some("1280x720")));
+        // A scale alone changes the row's scene, not its output.
+        let mut o = options();
+        o.res = "1440".to_owned();
+        let (s, _) = settings_asked(&o, &[], Some(Path::new("x")), (None, Some(1.0)));
+        assert_eq!((get(&s, "VICTORY_OUTPUT"), get(&s, "VICTORY_RENDER_SCALE"), get(&s, "VICTORY_MENU_RES")), (Some("2560x1440"), Some("1"), Some("1440")));
+        // A restart from the F1 menu inherits the mark, so the environment says
+        // nothing of the output and the menu file's line decides again.
+        let (s, _) = settings_asked(&options(), &parse_menu("VICTORY_MENU_RES=1440\r\n"), Some(Path::new("x")), (None, None));
+        assert_eq!((get(&s, "VICTORY_OUTPUT"), get(&s, "VICTORY_MENU_RES")), (Some("2560x1440"), Some("1440")));
+        // A line of the menu file, then `--set`, have the last word.
+        let (s, _) = settings_asked(&options(), &parse_menu("VICTORY_OUTPUT=1920x1080\r\n"), Some(Path::new("x")), (Some((2560, 1440)), None));
+        assert_eq!((get(&s, "VICTORY_OUTPUT"), get(&s, "VICTORY_MENU_RES")), (Some("1920x1080"), Some("1080")));
+        let mut o = options();
+        o.more = vec!["VICTORY_OUTPUT=1280x720".to_owned(), "VICTORY_RENDER_SCALE=1".to_owned()];
+        let (s, _) = settings(&o, &[], Some(Path::new("x")));
+        assert_eq!(
+            (get(&s, "VICTORY_OUTPUT"), get(&s, "VICTORY_RENDER_SCALE"), get(&s, "VICTORY_MENU_RES")),
+            (Some("1280x720"), Some("1"), Some("1280x720"))
+        );
+        // Series S has an output of its own, and a row of its own: nothing is patched.
+        let (s, series_s) = settings_asked(&options(), &parse_menu("VICTORY_MENU_CONSOLE=series-s\r\n"), Some(Path::new("x")), (Some((2560, 1440)), Some(1.0)));
+        assert!(series_s);
+        assert_eq!((get(&s, "VICTORY_OUTPUT"), get(&s, "VICTORY_RENDER_SCALE")), (None, None));
+        assert_eq!(get(&s, "VICTORY_MENU_RES"), Some("4k"));
     }
 
     /// AMD's files are offered only to cards without DLSS Frame Generation (or FSR 3 chosen).

@@ -6477,7 +6477,7 @@ impl State {
         static OUTPUT: std::sync::OnceLock<Option<(f32, f32)>> = std::sync::OnceLock::new();
         let one = |var: &str| std::env::var(var).as_deref() == Ok("1");
         let &Some((width, height)) =
-            OUTPUT.get_or_init(|| patched_output(one("VICTORY_NATIVE_1440P"), one("VICTORY_OUTPUT_1080P")))
+            OUTPUT.get_or_init(|| patched_output(asked_output_size(), one("VICTORY_NATIVE_1440P"), one("VICTORY_OUTPUT_1080P")))
         else {
             return None;
         };
@@ -8030,14 +8030,31 @@ fn pass_span_left(span: std::time::Duration, cap_ms: u64, spent_ns: u64) -> std:
     span.min(cap.saturating_sub(std::time::Duration::from_nanos(spent_ns)))
 }
 
-fn patched_output(native_1440p: bool, output_1080p: bool) -> Option<(f32, f32)> {
-    if native_1440p {
-        Some((2560.0, 1440.0))
-    } else if output_1080p {
-        Some((1920.0, 1080.0))
-    } else {
-        None
-    }
+/// The title's own display modes, the only sizes the output patch is applied to
+/// (`victory-loader`'s `resolution::MODES`, the title's table at +0x615c0c0):
+/// this crate does not read the loader, so the sizes it must agree with the
+/// patch on are repeated here, and a size outside them leaves the title as it is.
+const OUTPUT_MODES: [(u32, u32); 5] = [(1280, 720), (1664, 936), (1920, 1080), (2560, 1440), (3840, 2160)];
+
+/// The output the start asks the title for (`VICTORY_OUTPUT`), when it names one of
+/// those modes and it is not the 3840x2160 the title is sized for.
+fn asked_output_size() -> Option<(u32, u32)> {
+    let spec = std::env::var("VICTORY_OUTPUT").ok()?;
+    let (width, height) = spec.trim().split_once(['x', 'X'])?;
+    let size: (u32, u32) = (width.trim().parse().ok()?, height.trim().parse().ok()?);
+    (size != (3840, 2160) && OUTPUT_MODES.contains(&size)).then_some(size)
+}
+
+/// The output the title's code was pointed at: what the start asked for, else
+/// what the switches the runner left for the title say, else the unpatched one.
+fn patched_output(output: Option<(u32, u32)>, native_1440p: bool, output_1080p: bool) -> Option<(f32, f32)> {
+    let (width, height) = match output {
+        Some(size) => size,
+        None if native_1440p => (2560, 1440),
+        None if output_1080p => (1920, 1080),
+        None => return None,
+    };
+    Some((width as f32, height as f32))
 }
 
 #[cfg(test)]
@@ -8046,10 +8063,14 @@ mod friend_draw_tests {
 
     #[test]
     fn the_frontend_fix_takes_the_patched_outputs_size() {
-        assert_eq!(patched_output(false, false), None);
-        assert_eq!(patched_output(true, false), Some((2560.0, 1440.0)));
-        assert_eq!(patched_output(false, true), Some((1920.0, 1080.0)));
-        assert_eq!(patched_output(true, true), Some((2560.0, 1440.0)));
+        assert_eq!(patched_output(None, false, false), None);
+        assert_eq!(patched_output(None, true, false), Some((2560.0, 1440.0)));
+        assert_eq!(patched_output(None, false, true), Some((1920.0, 1080.0)));
+        assert_eq!(patched_output(None, true, true), Some((2560.0, 1440.0)));
+        // What the start asked for wins over the switches, and any size with it,
+        // not only the ones the F1 menu's row offers.
+        assert_eq!(patched_output(Some((1280, 720)), false, false), Some((1280.0, 720.0)));
+        assert_eq!(patched_output(Some((2560, 1440)), false, true), Some((2560.0, 1440.0)));
     }
 
     #[test]
