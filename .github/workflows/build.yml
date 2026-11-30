@@ -1,0 +1,51 @@
+name: Build NVIDIA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          $buildToolchainMatch = [regex]::Match(
+            (Get-Content -LiteralPath rust-toolchain.toml -Raw),
+            '(?m)^\s*channel\s*=\s*"([^"]+)"'
+          )
+          if (-not $buildToolchainMatch.Success) {
+            throw 'No Rust toolchain channel found in rust-toolchain.toml'
+          }
+          $buildToolchain = $buildToolchainMatch.Groups[1].Value
+          rustup toolchain install $buildToolchain --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the NVIDIA release executable
+        run: cargo build --release --locked --bin whiplash-nvidia
+
+      - name: Package the executable and project notices
+        run: |
+          New-Item -ItemType Directory -Path dist/whiplash-nvidia -Force | Out-Null
+          Copy-Item -LiteralPath target/release/whiplash-nvidia.exe -Destination dist/whiplash-nvidia/
+          Copy-Item -LiteralPath LICENSE, README.md, docs/asset-policy.md -Destination dist/whiplash-nvidia/
+
+      - name: Upload the Windows x64 build
+        uses: actions/upload-artifact@v4
+        with:
+          name: whiplash-nvidia-windows-x64
+          path: dist/whiplash-nvidia/
+          if-no-files-found: error
+          retention-days: 7
